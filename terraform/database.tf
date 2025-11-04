@@ -1,49 +1,46 @@
-locals {
-  dbuser = tolist(yandex_mdb_postgresql_cluster.lab-postgresql.user.*.name)[0]
-  dbpassword = tolist(yandex_mdb_postgresql_cluster.lab-postgresql.user.*.password)[0]
-  dbhosts = yandex_mdb_postgresql_cluster.lab-postgresql.host.*.fqdn
-  dbname = tolist(yandex_mdb_postgresql_cluster.lab-postgresql.database.*.name)[0]
-  dburi = "postgresql://${local.dbuser}:${local.dbpassword}@:1/${local.dbname}"
-}
-
-data "yandex_vpc_network" "lab-network" {
-  name = "lab-network"
-}
-
-data "yandex_vpc_subnet" "lab-subnet-b" {
-  name = "lab-subnet-b"
-}
-
-resource "yandex_mdb_postgresql_cluster" "lab-postgresql" {
+resource "yandex_mdb_postgresql_cluster" "lab_postgresql" {
   name        = "lab-postgresql"
   folder_id   = var.yc_folder
   environment = "PRODUCTION"
-  network_id  = data.yandex_vpc_network.lab-network.id
+  network_id  = var.vpc_network_id
 
   config {
-    version = 12
+    version = 15
     resources {
-      resource_preset_id = "s2.micro"
+      resource_preset_id = "c3-c2-m4"
       disk_type_id       = "network-ssd"
-      disk_size          = 32
+      disk_size          = 20
     }
-  }
-
-  database {
-    name  = "db"
-    owner = "user"
-  }
-
-  user {
-    name     = "user"
-    password = "password"
-    permission {
-      database_name = "db"
-    }
+    # pooler_config { pooling_mode = "SESSION" } # опционально
   }
 
   host {
-    zone      = "ru-central1-b"
-    subnet_id = data.yandex_vpc_subnet.lab-subnet-b.id
+    zone             = "kz1-a"
+    subnet_id        = var.vpc_subnet_id
+    assign_public_ip = false
   }
+}
+
+# Пользователь отдельно
+resource "yandex_mdb_postgresql_user" "lab_user" {
+  cluster_id = yandex_mdb_postgresql_cluster.lab_postgresql.id
+  name       = "user"
+  password   = "password" # замени на секрет, не коммить в git
+}
+
+# База отдельно
+resource "yandex_mdb_postgresql_database" "lab_db" {
+  cluster_id = yandex_mdb_postgresql_cluster.lab_postgresql.id
+  name       = "db"
+  owner      = yandex_mdb_postgresql_user.lab_user.name
+}
+
+# Локальные переменные без звездочных плясок
+locals {
+  dbuser     = yandex_mdb_postgresql_user.lab_user.name
+  dbpassword = yandex_mdb_postgresql_user.lab_user.password
+  dbhosts    = [for h in yandex_mdb_postgresql_cluster.lab_postgresql.host : h.fqdn]
+  dbhost     = local.dbhosts[0]
+  # если не используешь пулер — 5432
+  dburi      = "postgresql://${local.dbuser}:${local.dbpassword}@${local.dbhost}:5432/${yandex_mdb_postgresql_database.lab_db.name}"
 }
